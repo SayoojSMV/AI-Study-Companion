@@ -29,8 +29,8 @@ import { SummaryView } from './components/SummaryView';
 import { UploadModal } from './components/UploadModal';
 import { Button } from './components/ui';
 import { getLocalDateKey } from './data/seedWorkspace';
-import { generateGeminiEmbeddings } from './lib/apiClient';
-import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
+import { fetchProviderHealth, generateGeminiEmbeddings } from './lib/apiClient';
+import { auth, googleProvider } from './lib/firebase';
 import {
   appendMessagesToFirestore,
   clearMessagesInFirestore,
@@ -57,6 +57,7 @@ import type {
   ChatMessage,
   ComparisonRun,
   DocumentChunk,
+  LlmProvider,
   RevisionSummary,
   SavedQuiz,
   StudentUser,
@@ -66,7 +67,15 @@ import type {
   WorkspaceTab,
 } from './types';
 
+function detectLocalHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
 export default function App() {
+  const isLocalHost = detectLocalHost();
+
   const [user, setUser] = useState<StudentUser | null>(() =>
     getCurrentSessionUser()
   );
@@ -76,9 +85,20 @@ export default function App() {
   });
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
+  const [provider, setProvider] = useState<LlmProvider>(() =>
+    isLocalHost ? 'ollama' : 'gemini'
+  );
+  const [runtimeModels, setRuntimeModels] = useState<{
+    chatModel: string;
+    embedModel: string;
+  }>({
+    chatModel: isLocalHost ? 'qwen2.5:3b' : 'gemini-4-hydrogen',
+    embedModel: isLocalHost ? 'nomic-embed-text' : 'gemini-embedding-2',
+  });
+
   const [cloudLoading, setCloudLoading] = useState(() => {
     const u = getCurrentSessionUser();
-    return Boolean(u && !u.isDemo && isFirebaseConfigured);
+    return Boolean(u && !u.isDemo);
   });
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -101,16 +121,25 @@ export default function App() {
     saveThemePreference(theme);
   }, [theme]);
 
+  useEffect(() => {
+    void fetchProviderHealth().then((health) => {
+      if (!health) return;
+      setRuntimeModels({
+        chatModel: health.chatModel,
+        embedModel: health.embedModel,
+      });
+      if (!isLocalHost && health.provider === 'ollama') {
+        setProvider('gemini');
+      }
+    });
+  }, [isLocalHost]);
+
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
   // Listen to Firebase Authentication state changes
   useEffect(() => {
-    if (!auth) {
-      setCloudLoading(false);
-      return;
-    }
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         setCloudLoading(false);
@@ -157,7 +186,7 @@ export default function App() {
     }
   }, [workspace, activeDocId]);
 
-  // Background-hydrate Gemini dense embeddings for documents missing them
+  // Background-hydrate dense embeddings for documents missing them
   useEffect(() => {
     if (!user || !workspace) return;
     const targetDoc = workspace.documents.find((d) =>
@@ -169,7 +198,8 @@ export default function App() {
     (async () => {
       try {
         const res = await generateGeminiEmbeddings(
-          targetDoc.chunks.map((c) => c.text)
+          targetDoc.chunks.map((c) => c.text),
+          provider
         );
         if (cancelled || res.embeddings.length !== targetDoc.chunks.length) return;
 
@@ -212,7 +242,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, workspace?.documents.length]);
+  }, [user, workspace?.documents.length, provider]);
 
   // Track active study minutes automatically while the student's tab is visible
   useEffect(() => {
@@ -277,12 +307,6 @@ export default function App() {
 
   const handleUpgradeDemoToGoogle = async () => {
     setCloudError(null);
-    if (!isFirebaseConfigured || !auth) {
-      setCloudError(
-        'Firebase is not configured in this deployment. Add VITE_FIREBASE_* environment variables in Vercel or .env to enable Google Sign-In.'
-      );
-      return;
-    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -294,7 +318,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    if (auth?.currentUser) {
+    if (auth.currentUser) {
       await signOut(auth);
     }
     setSessionUser(null);
@@ -508,13 +532,15 @@ export default function App() {
 
   const handleHydrateDocChunks = async (docId: string, updatedChunks: DocumentChunk[]) => {
     const dims = updatedChunks[0]?.geminiEmbedding?.length ?? 768;
+    const modelLabel =
+      provider === 'ollama' ? runtimeModels.embedModel : 'gemini-embedding-2';
     updateLocalWorkspace((prev) => ({
       ...prev,
       documents: prev.documents.map((d) =>
         d.id === docId
           ? {
               ...d,
-              embeddingModel: 'gemini-embedding-2',
+              embeddingModel: modelLabel,
               embeddingDimensions: dims,
               chunks: updatedChunks,
             }
@@ -528,7 +554,7 @@ export default function App() {
           user.id,
           docId,
           updatedChunks,
-          'gemini-embedding-2',
+          modelLabel,
           dims
         );
       } catch {
@@ -825,7 +851,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Student Profile, Theme Toggle & Workspace Stats */}
+            {/* Provider Selector, Student Profile, Theme Toggle & Workspace Stats */}
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
               <span className="hidden lg:inline tabular-nums">
                 {workspace.documents.length}{' '}
@@ -834,6 +860,30 @@ export default function App() {
                 {savedSummaryCount === 1 ? 'summary' : 'summaries'} · {savedQuizCount}{' '}
                 {savedQuizCount === 1 ? 'quiz' : 'quizzes'}
               </span>
+
+              <label htmlFor="llm-provider-select" className="sr-only">
+                Inference provider
+              </label>
+              <select
+                id="llm-provider-select"
+                value={provider}
+                onChange={(e) => setProvider(e.target.value as LlmProvider)}
+                title={
+                  isLocalHost
+                    ? 'Switch between local Ollama GPU and cloud Gemini API'
+                    : 'Local Qwen (Ollama) is disabled on online deployments; using Gemini API'
+                }
+                className="min-h-8 rounded-control border border-border bg-surface px-2.5 py-1 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                <option
+                  value="ollama"
+                  disabled={!isLocalHost}
+                  className={!isLocalHost ? 'opacity-50 text-muted' : undefined}
+                >
+                  {isLocalHost ? 'Local · Qwen 2.5 (3B)' : 'Local · Qwen (offline only)'}
+                </option>
+                <option value="gemini">Cloud · Gemini API</option>
+              </select>
 
               <Button
                 tone="quiet"
@@ -935,6 +985,8 @@ export default function App() {
               activeDoc={activeDoc}
               allDocs={workspace.documents}
               messages={activeDoc ? workspace.messagesByDoc[activeDoc.id] ?? [] : []}
+              provider={provider}
+              embedModelLabel={runtimeModels.embedModel}
               onAppendMessages={(msgs) => void handleAppendMessages(msgs)}
               onClearHistory={() => void handleClearChat()}
               onHydrateDocChunks={(id, chunks) => void handleHydrateDocChunks(id, chunks)}
@@ -966,6 +1018,8 @@ export default function App() {
               activeDoc={activeDoc}
               comparisons={workspace.comparisons}
               pendingQuestion={pendingComparisonQuestion}
+              provider={provider}
+              embedModelLabel={runtimeModels.embedModel}
               onClearPendingQuestion={() => setPendingComparisonQuestion(null)}
               onSaveComparison={(r) => void handleSaveComparison(r)}
               onHydrateDocChunks={(id, chunks) => void handleHydrateDocChunks(id, chunks)}

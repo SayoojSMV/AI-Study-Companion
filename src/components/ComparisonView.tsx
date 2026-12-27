@@ -13,6 +13,7 @@ import {
 import type {
   ComparisonRun,
   DocumentChunk,
+  LlmProvider,
   StudyDocument,
 } from '../types';
 import { Button, Surface } from './ui';
@@ -21,6 +22,8 @@ interface ComparisonViewProps {
   activeDoc: StudyDocument | null;
   comparisons: ComparisonRun[];
   pendingQuestion: string | null;
+  provider: LlmProvider;
+  embedModelLabel: string;
   onClearPendingQuestion: () => void;
   onSaveComparison: (run: ComparisonRun) => void;
   onHydrateDocChunks: (docId: string, updatedChunks: DocumentChunk[]) => void;
@@ -31,6 +34,8 @@ export function ComparisonView({
   activeDoc,
   comparisons,
   pendingQuestion,
+  provider,
+  embedModelLabel,
   onClearPendingQuestion,
   onSaveComparison,
   onHydrateDocChunks,
@@ -91,22 +96,29 @@ export function ComparisonView({
     setError('');
 
     try {
-      const retrieval = await retrieveSemanticChunks(cleanPrompt, activeDoc.chunks, 4);
+      const retrieval = await retrieveSemanticChunks(
+        cleanPrompt,
+        activeDoc.chunks,
+        4,
+        provider,
+        activeDoc.embeddingModel || embedModelLabel
+      );
       if (retrieval.hydratedChunks) {
         onHydrateDocChunks(activeDoc.id, retrieval.hydratedChunks);
       }
 
-      // Run Grounded RAG and Standard Ungrounded AI in parallel on the exact same question
       const [ragRes, ungroundedRes] = await Promise.all([
         requestTutorChat({
           question: cleanPrompt,
           mode: 'rag',
           chunks: retrieval.topChunks,
           history: [],
+          provider,
         }),
         requestTutorChat({
           question: cleanPrompt,
           mode: 'ungrounded',
+          provider,
         }),
       ]);
 
@@ -133,6 +145,8 @@ export function ComparisonView({
         standardAnswer: ungroundedRes.answer,
         peakSimilarity: peakSim,
         vectorEngine: retrieval.vectorEngine,
+        provider: ragRes.provider ?? provider,
+        model: ragRes.model,
       };
 
       onSaveComparison(run);
@@ -257,6 +271,12 @@ export function ComparisonView({
               <span className="font-medium text-foreground">{activeRun.question}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2 font-mono text-muted shrink-0">
+              {activeRun.model && (
+                <>
+                  <span>{activeRun.model}</span>
+                  <span>·</span>
+                </>
+              )}
               <span>Peak cos {activeRun.peakSimilarity.toFixed(3)}</span>
               <span>·</span>
               <span>{activeRun.citations.length} cited chunks</span>

@@ -49,6 +49,8 @@ export function ChunksInspectorView({
   }
 
   const displayed = showAll ? rankedChunks : rankedChunks.slice(0, 6);
+  const denseDims = activeDoc.chunks.find((c) => c.geminiEmbedding?.length)?.geminiEmbedding
+    ?.length;
 
   return (
     <div className="space-y-6 min-w-0 max-w-4xl">
@@ -62,7 +64,7 @@ export function ChunksInspectorView({
         </p>
       </div>
 
-      {/* Pipeline Telemetry Strip (parted by hairline rules, no nested boxes) */}
+      {/* Pipeline Telemetry Strip */}
       <Surface className="px-5 py-4 divide-y divide-border">
         <div className="pb-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2.5 text-muted">
@@ -83,8 +85,8 @@ export function ChunksInspectorView({
             </span>
             <span>·</span>
             <span className="font-mono text-primary">
-              {activeDoc.chunks.some((c) => c.geminiEmbedding?.length)
-                ? `gemini-embedding-2 (${activeDoc.chunks[0]?.geminiEmbedding?.length}d)`
+              {denseDims
+                ? `${activeDoc.embeddingModel} (${denseDims}d)`
                 : `${activeDoc.embeddingModel} (${activeDoc.embeddingDimensions}d)`}
             </span>
           </div>

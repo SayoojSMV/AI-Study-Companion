@@ -16,6 +16,7 @@ import {
 import type {
   ChatMessage,
   DocumentChunk,
+  LlmProvider,
   StudyDocument,
   TutorMode,
 } from '../types';
@@ -25,6 +26,8 @@ interface ChatCanvasProps {
   activeDoc: StudyDocument | null;
   allDocs: StudyDocument[];
   messages: ChatMessage[];
+  provider: LlmProvider;
+  embedModelLabel: string;
   onAppendMessages: (newMsgs: ChatMessage[]) => void;
   onClearHistory: () => void;
   onHydrateDocChunks: (docId: string, updatedChunks: DocumentChunk[]) => void;
@@ -36,6 +39,8 @@ export function ChatCanvas({
   activeDoc,
   allDocs,
   messages,
+  provider,
+  embedModelLabel,
   onAppendMessages,
   onClearHistory,
   onHydrateDocChunks,
@@ -112,10 +117,37 @@ export function ChatCanvas({
       setStatusNote(
         `Searching ${candidateChunks.length} indexed chunks by cosine similarity...`
       );
-      const retrieval = await retrieveSemanticChunks(question, candidateChunks, 4);
+      const retrieval = await retrieveSemanticChunks(
+        question,
+        candidateChunks,
+        4,
+        provider,
+        activeDoc.embeddingModel || embedModelLabel
+      );
 
       if (retrieval.hydratedChunks && !scopeAllDocs) {
         onHydrateDocChunks(activeDoc.id, retrieval.hydratedChunks);
+      }
+
+      if (mode === 'rag' && !retrieval.hasRelevantContext) {
+        const abstainMsg: ChatMessage = {
+          id: `msg-a-${Date.now()}`,
+          role: 'assistant',
+          mode,
+          content:
+            'This specific topic is not covered in your uploaded course notes. Switch to Concept clarifier mode if you want general background context.',
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          groundedInNotes: false,
+          primarySource: 'not_in_notes',
+          citations: [],
+          vectorEngine: retrieval.vectorEngine,
+          provider,
+        };
+        onAppendMessages([abstainMsg]);
+        return;
       }
 
       setStatusNote(
@@ -134,16 +166,16 @@ export function ChatCanvas({
         mode,
         chunks: retrieval.topChunks,
         history: recentHistory,
+        provider,
       });
 
-      // Map cited 1-based passage indices back to retrieved citations (or show top retrieved if abstaining)
+      const isGrounded = mode === 'rag' ? chatRes.groundedInNotes : chatRes.groundedInNotes;
       const citedSet = new Set(chatRes.citedPassageIndices);
-      const matchedCitations =
-        citedSet.size > 0
-          ? retrieval.citations.filter((_, idx) => citedSet.has(idx + 1))
-          : chatRes.groundedInNotes
-          ? retrieval.citations.slice(0, 2)
-          : retrieval.citations.slice(0, 1);
+      const matchedCitations = !isGrounded
+        ? []
+        : citedSet.size > 0
+        ? retrieval.citations.filter((_, idx) => citedSet.has(idx + 1))
+        : retrieval.citations.slice(0, 2);
 
       const assistantMsg: ChatMessage = {
         id: `msg-a-${Date.now()}`,
@@ -154,11 +186,14 @@ export function ChatCanvas({
           hour: '2-digit',
           minute: '2-digit',
         }),
-        groundedInNotes: chatRes.groundedInNotes,
-        primarySource: chatRes.primarySource,
+        groundedInNotes: isGrounded,
+        primarySource:
+          mode === 'rag' && !isGrounded ? 'not_in_notes' : chatRes.primarySource,
         provenanceSummary: chatRes.provenanceSummary,
         citations: matchedCitations,
         vectorEngine: retrieval.vectorEngine,
+        provider: chatRes.provider ?? provider,
+        model: chatRes.model,
       };
 
       onAppendMessages([assistantMsg]);
@@ -318,7 +353,6 @@ export function ChatCanvas({
               );
             }
 
-            // Epistemic source provenance header
             const isNotesSource = msg.primarySource === 'uploaded_notes';
             const isNotInNotes = msg.primarySource === 'not_in_notes';
             const prevUserQuestion =
@@ -331,7 +365,6 @@ export function ChatCanvas({
                 key={msg.id}
                 className="p-5 sm:p-6 divide-y divide-border max-w-4xl"
               >
-                {/* Provenance metadata line (quiet text joined by middle dots per Rule 3) */}
                 <div className="pb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
@@ -359,6 +392,12 @@ export function ChatCanvas({
                     <span>
                       {msg.mode === 'rag' ? 'Strict RAG' : 'Concept Clarifier'}
                     </span>
+                    {msg.model && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono text-[11px]">{msg.model}</span>
+                      </>
+                    )}
                     <span>·</span>
                     <span className="font-mono">{msg.timestamp}</span>
                   </div>
@@ -375,7 +414,6 @@ export function ChatCanvas({
                   )}
                 </div>
 
-                {/* Answer Body */}
                 <div className="py-4 space-y-3">
                   {msg.provenanceSummary && (
                     <p className="text-xs text-muted italic">
@@ -387,7 +425,6 @@ export function ChatCanvas({
                   </div>
                 </div>
 
-                {/* Expandable Verbatim Page & Chunk Citations */}
                 {msg.citations && msg.citations.length > 0 && (
                   <div className="pt-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">

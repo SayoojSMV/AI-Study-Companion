@@ -1,3 +1,5 @@
+export type LlmProvider = 'ollama' | 'gemini';
+
 export interface StudentUser {
   id: string;
   name: string;
@@ -59,6 +61,8 @@ export interface ChatMessage {
   provenanceSummary?: string;
   citations?: CitationRef[];
   vectorEngine?: string;
+  provider?: LlmProvider;
+  model?: string;
 }
 
 export interface RevisionSummary {
@@ -112,6 +116,8 @@ export interface ComparisonRun {
   standardAnswer: string;
   peakSimilarity: number;
   vectorEngine: string;
+  provider?: LlmProvider;
+  model?: string;
 }
 
 export interface StudyMetrics {
